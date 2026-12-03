@@ -1,5 +1,5 @@
 ase
-molsystem
+molsystem>=2026.12.3
 numpy
 seamm
 seamm-exec

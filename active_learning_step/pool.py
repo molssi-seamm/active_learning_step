@@ -21,7 +21,10 @@ holding the configuration name and the total charge:
 * SDF records written by SEAMM carry the full-precision coordinates
   (``SEAMM|XYZ|json|``), the cell (``SEAMM|cell|json|``, as a, b, c, alpha, beta,
   gamma) and the net charge (``SEAMM|net charge|int|``); other SDF files fall back to
-  the V2000 atom block and the ``M  CHG`` lines.
+  the V2000 atom block and the ``M  CHG`` lines. As in molsystem's readers, a record
+  whose ``SEAMM|XYZ|json|`` differs from its atom block by more than
+  ``molsystem.XYZ_TOLERANCE`` is refused unless ``xyz_mismatch`` says which to use,
+  and a net charge that disagrees with the formal charges gives a warning.
 
 Nothing here needs torch or xnn.
 """
@@ -133,10 +136,17 @@ def iter_records(path):
             yield from _sdf_records(fh)
 
 
-def _sdf_atoms(text):
-    """An ase.Atoms from the text of one SDF record."""
+def _sdf_atoms(text, xyz_mismatch="error"):
+    """An ase.Atoms from the text of one SDF record.
+
+    `xyz_mismatch` ("error", "use property" or "use atom block") says what to do if
+    the record's SEAMM|XYZ|json| disagrees with its atom block; see
+    molsystem.sdf_consistency.check_xyz.
+    """
     from ase import Atoms
+    from ase.data import atomic_numbers
     from ase.geometry import cellpar_to_cell
+    from molsystem.sdf_consistency import check_charge_and_spin, check_xyz
 
     lines = text.splitlines()
     title = lines[0].strip() if lines else ""
@@ -150,11 +160,14 @@ def _sdf_atoms(text):
         positions.append([float(line[0:10]), float(line[10:20]), float(line[20:30])])
         symbols.append(line[31:34].strip())
     charge = 0
+    formal_charges = [0] * n_atoms
     end = 4 + n_atoms + n_bonds
     k = end
     while k < len(lines) and not lines[k].startswith("M  END"):
         if lines[k].startswith("M  CHG"):
             fields = lines[k].split()
+            for i, q in zip(fields[3::2], fields[4::2]):
+                formal_charges[int(i) - 1] = int(q)
             charge += sum(int(c) for c in fields[4::2])
         k += 1
 
@@ -173,8 +186,27 @@ def _sdf_atoms(text):
             props[key] = "\n".join(values)
         k += 1
 
+    name = props.get("SEAMM|configuration name|str|")
+    if name is None:
+        name = title
+        if title.startswith("SEAMM=") and "/" in title:
+            name = title.split("/", 1)[1].strip()
     if "SEAMM|XYZ|json|" in props:
-        positions = json.loads(props["SEAMM|XYZ|json|"])
+        positions = check_xyz(
+            positions,
+            props["SEAMM|XYZ|json|"],
+            name=name,
+            xyz_mismatch=xyz_mismatch,
+            cell=props.get("SEAMM|cell|json|"),
+        )
+    check_charge_and_spin(
+        [atomic_numbers.get(s, 0) for s in symbols],
+        formal_charges,
+        [0] * n_atoms,
+        charge=props.get("SEAMM|net charge|int|"),
+        multiplicity=props.get("SEAMM|spin multiplicity|int|"),
+        name=name,
+    )
     atoms = Atoms(symbols=symbols, positions=np.asarray(positions, dtype=float))
     if "SEAMM|cell|json|" in props:
         atoms.set_cell(cellpar_to_cell(json.loads(props["SEAMM|cell|json|"])))
@@ -188,17 +220,12 @@ def _sdf_atoms(text):
         if key.startswith("SEAMM|"):
             # also by the bare property name, e.g. "temperature"
             info.setdefault(key.split("|")[1], value)
-    name = props.get("SEAMM|configuration name|str|")
-    if name is None:
-        name = title
-        if title.startswith("SEAMM=") and "/" in title:
-            name = title.split("/", 1)[1].strip()
     info["SEAMM/configuration_name"] = name
     atoms.info.update(info)
     return atoms
 
 
-def record_to_atoms(record, fmt):
+def record_to_atoms(record, fmt, xyz_mismatch="error"):
     """Parse one record into an ase.Atoms.
 
     Parameters
@@ -207,6 +234,9 @@ def record_to_atoms(record, fmt):
         The record, from :func:`iter_records`.
     fmt : str
         ``"extxyz"`` or ``"sdf"``.
+    xyz_mismatch : str = "error"
+        For SDF records whose SEAMM|XYZ|json| disagrees with the atom block:
+        "error", "use property" or "use atom block".
 
     Returns
     -------
@@ -219,16 +249,19 @@ def record_to_atoms(record, fmt):
         from ase.io import read
 
         return read(io.StringIO(text), format="extxyz")
-    return _sdf_atoms(text)
+    return _sdf_atoms(text, xyz_mismatch=xyz_mismatch)
 
 
-def iter_frames(path):
+def iter_frames(path, xyz_mismatch="error"):
     """The frames of a pool file.
 
     Parameters
     ----------
     path : str or pathlib.Path
         An extxyz or SDF file.
+    xyz_mismatch : str = "error"
+        For SDF records whose SEAMM|XYZ|json| disagrees with the atom block:
+        "error", "use property" or "use atom block".
 
     Yields
     ------
@@ -237,7 +270,7 @@ def iter_frames(path):
     """
     fmt = pool_format(path)
     for index, record in enumerate(iter_records(path)):
-        yield index, record_to_atoms(record, fmt)
+        yield index, record_to_atoms(record, fmt, xyz_mismatch=xyz_mismatch)
 
 
 def configuration_name(atoms):
