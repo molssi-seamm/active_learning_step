@@ -1,6 +1,15 @@
 =======
 History
 =======
+2026.12.4 -- SDF pools: the SEAMM coordinates must agree with the atom block
+    * An SDF pool record whose ``SEAMM|XYZ|json|`` differs from its atom block by more
+      than 1e-3 Å (modulo the lattice vectors for a cell) is now refused, as by
+      molsystem's readers, instead of being read silently with the data item's
+      coordinates. ``iter_frames``, ``record_to_atoms`` and ``_sdf_atoms`` take
+      ``xyz_mismatch="use atom block"`` or ``"use property"`` to choose one. A net
+      charge that disagrees with the ``M  CHG`` lines gives a warning.
+    * Needs molsystem 2026.12.4.
+
 2026.10.29.1 -- Bugfix: a system-name regexp with braces stopped Score Pool
     * Score Pool with structures selected by a regular expression with a ``{m}`` or
       ``{m,n}`` quantifier, such as ``^(CBH:)?C{6,8}$``, failed before it ran: the
